@@ -13,11 +13,14 @@ def load_backbone(name="facebook/dinov2-small"):
 
 
 @torch.inference_mode()
-def extract_features(items, model, batch_size=16, num_workers=2, device=None):
-    """Patch features (N, GRID_H, GRID_W, D) in fp16 and labels (N, GRID_H, GRID_W)."""
+def extract_features(items, model, batch_size=16, num_workers=2, device=None, shift=None):
+    """Patch features (N, GRID_H, GRID_W, D) in fp16 and labels (N, GRID_H, GRID_W).
+
+    shift is passed to PatchDataset, so images and labels can be rendered from a rotated camera.
+    """
     device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     model = model.to(device).eval()
-    loader = DataLoader(PatchDataset(items), batch_size=batch_size, shuffle=False,
+    loader = DataLoader(PatchDataset(items, shift=shift), batch_size=batch_size, shuffle=False,
                         num_workers=num_workers)
     feats, labels = [], []
     n_patches = GRID_H * GRID_W

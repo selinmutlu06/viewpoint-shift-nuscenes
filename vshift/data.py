@@ -70,6 +70,62 @@ def boxes_to_grid(boxes, width, height) -> torch.Tensor:
     return grid
 
 
+# Fill for image regions that fall outside the original frame after a rotation.
+# This is the ImageNet mean colour, so it is zero after normalisation.
+FILL_COLOR = (124, 116, 104)
+
+
+def rotation(pitch_deg=0.0, yaw_deg=0.0) -> np.ndarray:
+    """Rotation R with X_new = R @ X_old for camera-frame points (x right, y down, z forward).
+
+    Positive pitch tilts the camera up, so the scene moves down in the image.
+    Positive yaw turns the camera right, so the scene moves left in the image.
+    A pure camera rotation maps image pixels by a homography that does not depend on depth.
+    """
+    p, y = np.radians(pitch_deg), np.radians(yaw_deg)
+    cp, sp, cy, sy = np.cos(p), np.sin(p), np.cos(y), np.sin(y)
+    pitch = np.array([[1, 0, 0], [0, cp, sp], [0, -sp, cp]])
+    yaw = np.array([[cy, 0, -sy], [0, 1, 0], [sy, 0, cy]])
+    return pitch @ yaw
+
+
+def shift_boxes(corners, K, R, width, height) -> np.ndarray:
+    """2D boxes (n, 4) in original-image pixels after rotating the camera by R."""
+    out = []
+    for c in np.asarray(corners, dtype=np.float64).reshape(-1, 3, 8):
+        b = project_box(R @ c, K, width, height)
+        if b is not None:
+            out.append(b)
+    return np.array(out, dtype=np.float32).reshape(-1, 4)
+
+
+def warp_coeffs(K, R, width, height):
+    """PIL perspective coefficients (output pixel -> input pixel) at IMG_W x IMG_H resolution."""
+    S = np.diag([IMG_W / width, IMG_H / height, 1.0])
+    Ks = S @ np.asarray(K, dtype=np.float64)
+    H = Ks @ R.T @ np.linalg.inv(Ks)
+    H = H / H[2, 2]
+    return tuple(float(v) for v in H.reshape(-1)[:8])
+
+
+def warp_image(img, K, R, width, height):
+    """Render the (already resized) image as seen after rotating the camera by R."""
+    return img.transform((IMG_W, IMG_H), Image.PERSPECTIVE, warp_coeffs(K, R, width, height),
+                         resample=Image.BICUBIC, fillcolor=FILL_COLOR)
+
+
+class RandomShift:
+    """Deterministic per-image random (pitch, yaw) in degrees, for training-time augmentation."""
+
+    def __init__(self, max_pitch=8.0, max_yaw=12.0, seed=0):
+        self.max_pitch, self.max_yaw, self.seed = max_pitch, max_yaw, seed
+
+    def __call__(self, i):
+        rng = np.random.default_rng(self.seed * 100003 + int(i))
+        return (float(rng.uniform(-self.max_pitch, self.max_pitch)),
+                float(rng.uniform(-self.max_yaw, self.max_yaw)))
+
+
 def build_index(dataroot, split="mini_train", version="v1.0-mini",
                 cameras=("CAM_FRONT",), min_visibility=2):
     """List of dicts with image path and 2D vehicle boxes for one split.
@@ -96,7 +152,7 @@ def build_index(dataroot, split="mini_train", version="v1.0-mini",
             path, boxes, K = nusc.get_sample_data(token, box_vis_level=BoxVisibility.ANY)
             record = nusc.get("sample_data", token)
             width, height = record["width"], record["height"]
-            xyxy = []
+            xyxy, kept_corners = [], []
             for box in boxes:
                 if not is_vehicle(box.name):
                     continue
@@ -107,6 +163,7 @@ def build_index(dataroot, split="mini_train", version="v1.0-mini",
                     skipped += 1
                     continue
                 xyxy.append(b)
+                kept_corners.append(box.corners())
             items.append({
                 "sample_token": sample["token"],
                 "camera": cam,
@@ -114,6 +171,9 @@ def build_index(dataroot, split="mini_train", version="v1.0-mini",
                 "width": width,
                 "height": height,
                 "boxes": np.array(xyxy, dtype=np.float32).reshape(-1, 4),
+                # 3D corners in the camera frame and intrinsics, kept so the camera can be rotated later.
+                "corners": np.array(kept_corners, dtype=np.float64).reshape(-1, 3, 8),
+                "K": np.array(K, dtype=np.float64),
             })
     print(f"{split}: {len(items)} images, {sum(len(i['boxes']) for i in items)} vehicle boxes, "
           f"{skipped} boxes skipped (corner behind camera or empty after clipping)")
@@ -121,10 +181,15 @@ def build_index(dataroot, split="mini_train", version="v1.0-mini",
 
 
 class PatchDataset(torch.utils.data.Dataset):
-    """Yields a normalised image tensor (3, IMG_H, IMG_W) and its patch label grid."""
+    """Yields a normalised image tensor (3, IMG_H, IMG_W) and its patch label grid.
 
-    def __init__(self, items):
+    shift is None, a (pitch, yaw) pair in degrees, or a callable mapping an index to such a pair.
+    The image is warped and the labels are recomputed with the same camera rotation.
+    """
+
+    def __init__(self, items, shift=None):
         self.items = items
+        self.shift = shift
 
     def __len__(self):
         return len(self.items)
@@ -132,7 +197,13 @@ class PatchDataset(torch.utils.data.Dataset):
     def __getitem__(self, i):
         item = self.items[i]
         img = Image.open(item["image_path"]).convert("RGB").resize((IMG_W, IMG_H), Image.BICUBIC)
+        boxes = item["boxes"]
+        shift = self.shift(i) if callable(self.shift) else self.shift
+        if shift is not None and tuple(shift) != (0, 0):
+            R = rotation(*shift)
+            img = warp_image(img, item["K"], R, item["width"], item["height"])
+            boxes = shift_boxes(item["corners"], item["K"], R, item["width"], item["height"])
         x = torch.from_numpy(np.asarray(img).copy()).permute(2, 0, 1).float() / 255.0
         x = (x - IMAGENET_MEAN) / IMAGENET_STD
-        y = boxes_to_grid(item["boxes"], item["width"], item["height"])
+        y = boxes_to_grid(boxes, item["width"], item["height"])
         return x, y
