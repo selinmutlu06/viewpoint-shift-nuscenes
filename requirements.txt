@@ -1,0 +1,14 @@
+# nuscenes-devkit is installed separately, see README (pip install --no-deps nuscenes-devkit)
+torch
+transformers
+scikit-learn
+pillow
+numpy
+pytest
+pyquaternion
+cachetools
+descartes
+fire
+shapely
+tqdm
+parameterized
