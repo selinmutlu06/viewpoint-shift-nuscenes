@@ -10,6 +10,17 @@ Implemented: nuScenes mini loading, patch-level vehicle labels, cached frozen DI
 
 Next: simulate viewpoint changes and measure the drop, try one fix (viewpoint augmentation or distillation), and train a sparse autoencoder on the backbone features to see which features move under the shift.
 
+## Baseline result
+
+Frozen `dinov2-small`, linear head, `CAM_FRONT` only, original viewpoint, 30 epochs. Patch-level vehicle detection.
+
+| Split | Patches | Vehicle patches | AP | F1 | IoU | Precision | Recall |
+|---|---|---|---|---|---|---|---|
+| Train (8 scenes) | 202,787 | 16,797 | 0.910 | 0.835 | 0.717 | 0.864 | 0.808 |
+| Val (2 scenes) | 50,446 | 5,849 | 0.920 | 0.865 | 0.763 | 0.885 | 0.847 |
+
+This is the number the viewpoint experiments will be measured against. Validation scores slightly higher than train. The split is by scene, so this is not leakage, and with two scenes and about 80 images the gap is best read as noise.
+
 ## Setup
 
 ```
