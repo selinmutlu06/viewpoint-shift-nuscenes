@@ -54,4 +54,5 @@ def test_build_index_filters_split_category_visibility_and_depth(monkeypatch):
     # and the car whose near face is behind the depth cutoff.
     assert item["boxes"].shape == (2, 4)
     assert item["width"] == 1600 and item["height"] == 900
+    assert item["corners"].shape == (2, 3, 8) and item["K"].shape == (3, 3)
     assert (item["boxes"][:, 2] > item["boxes"][:, 0]).all()
